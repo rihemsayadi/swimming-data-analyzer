@@ -1,3 +1,6 @@
+import argparse
+import math
+import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -39,8 +42,26 @@ def validate_data(swim_data: pd.DataFrame) -> None:
     if swim_data.empty:
         raise ValueError("The swimming dataset is empty.")
 
-    if swim_data.isnull().any().any():
+    if swim_data[list(required_columns)].isnull().any().any():
         raise ValueError("The dataset contains missing values.")
+
+    numeric_columns = ("distance_m", "duration_min", "avg_hr", "max_hr", "rpe")
+    for column in numeric_columns:
+        values = swim_data[column]
+        if not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
+            raise ValueError(f"{column} must contain numeric values.")
+        if not values.map(math.isfinite).all():
+            raise ValueError(f"{column} must contain finite values.")
+
+    try:
+        pd.to_datetime(swim_data["date"], format="%Y-%m-%d", errors="raise")
+    except (ValueError, TypeError) as error:
+        raise ValueError("Dates must be valid calendar dates in YYYY-MM-DD format.") from error
+
+    if not swim_data["session_type"].map(
+        lambda value: isinstance(value, str) and bool(value.strip())
+    ).all():
+        raise ValueError("Session types must be non-empty text.")
 
     if (swim_data["distance_m"] <= 0).any():
         raise ValueError("All distance values must be greater than zero.")
@@ -73,6 +94,7 @@ def calculate_metrics(swim_data: pd.DataFrame) -> pd.DataFrame:
 
     result["date"] = pd.to_datetime(
         result["date"],
+        format="%Y-%m-%d",
         errors="raise",
     )
 
@@ -80,7 +102,7 @@ def calculate_metrics(swim_data: pd.DataFrame) -> pd.DataFrame:
         result["duration_min"] / result["distance_m"] * 100
     )
 
-    return result
+    return result.sort_values("date", kind="stable").reset_index(drop=True)
 
 
 def format_pace(decimal_minutes: float) -> str:
@@ -190,7 +212,7 @@ def get_weekly_summary(swim_data: pd.DataFrame) -> pd.DataFrame:
     weekly_data = swim_data.copy()
 
     weekly_data["week_start"] = (
-        weekly_data["date"]
+        weekly_data["date"].dt.normalize()
         - pd.to_timedelta(
             weekly_data["date"].dt.weekday,
             unit="D",
@@ -234,9 +256,9 @@ def print_weekly_summary(swim_data: pd.DataFrame) -> None:
         )
 
 
-def create_pace_graph(swim_data: pd.DataFrame) -> None:
+def create_pace_graph(swim_data: pd.DataFrame, output_dir: Path = OUTPUT_DIR) -> None:
     """Create a graph showing swimming pace over time."""
-    OUTPUT_DIR.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     plt.figure(figsize=(9, 5))
 
@@ -252,7 +274,7 @@ def create_pace_graph(swim_data: pd.DataFrame) -> None:
     plt.xticks(rotation=45)
     plt.tight_layout()
 
-    output_file = OUTPUT_DIR / "pace_over_time.png"
+    output_file = output_dir / "pace_over_time.png"
 
     plt.savefig(output_file)
     plt.close()
@@ -260,9 +282,9 @@ def create_pace_graph(swim_data: pd.DataFrame) -> None:
     print(f"Saved graph: {output_file}")
 
 
-def create_heart_rate_graph(swim_data: pd.DataFrame) -> None:
+def create_heart_rate_graph(swim_data: pd.DataFrame, output_dir: Path = OUTPUT_DIR) -> None:
     """Create a graph comparing heart rate and pace."""
-    OUTPUT_DIR.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     plt.figure(figsize=(8, 5))
 
@@ -276,7 +298,7 @@ def create_heart_rate_graph(swim_data: pd.DataFrame) -> None:
     plt.ylabel("Pace (minutes per 100 m)")
     plt.tight_layout()
 
-    output_file = OUTPUT_DIR / "heart_rate_vs_pace.png"
+    output_file = output_dir / "heart_rate_vs_pace.png"
 
     plt.savefig(output_file)
     plt.close()
@@ -285,10 +307,10 @@ def create_heart_rate_graph(swim_data: pd.DataFrame) -> None:
 
 
 def create_weekly_distance_graph(
-    swim_data: pd.DataFrame,
+    swim_data: pd.DataFrame, output_dir: Path = OUTPUT_DIR,
 ) -> None:
     """Create a bar graph showing total weekly distance."""
-    OUTPUT_DIR.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     weekly_summary = get_weekly_summary(swim_data)
 
@@ -305,7 +327,7 @@ def create_weekly_distance_graph(
     plt.xticks(rotation=45)
     plt.tight_layout()
 
-    output_file = OUTPUT_DIR / "weekly_distance.png"
+    output_file = output_dir / "weekly_distance.png"
 
     plt.savefig(output_file)
     plt.close()
@@ -313,9 +335,9 @@ def create_weekly_distance_graph(
     print(f"Saved graph: {output_file}")
 
 
-def save_text_report(swim_data: pd.DataFrame) -> None:
+def save_text_report(swim_data: pd.DataFrame, output_dir: Path = OUTPUT_DIR) -> None:
     """Save a complete swimming summary to a text file."""
-    OUTPUT_DIR.mkdir(exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
     overall = get_overall_summary(swim_data)
     session_types = get_session_type_summary(swim_data)
@@ -402,7 +424,7 @@ def save_text_report(swim_data: pd.DataFrame) -> None:
             ]
         )
 
-    output_file = OUTPUT_DIR / "swimming_summary.txt"
+    output_file = output_dir / "swimming_summary.txt"
 
     output_file.write_text(
         "\n".join(report_lines),
@@ -412,9 +434,14 @@ def save_text_report(swim_data: pd.DataFrame) -> None:
     print(f"Saved report: {output_file}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Analyze swimming-session CSV data.")
+    parser.add_argument("--input", type=Path, default=DATA_FILE, help="Input CSV path")
+    parser.add_argument("--output", type=Path, default=OUTPUT_DIR, help="Output directory")
+    args = parser.parse_args(argv)
+
     try:
-        swim_data = load_data(DATA_FILE)
+        swim_data = load_data(args.input)
         validate_data(swim_data)
         swim_data = calculate_metrics(swim_data)
 
@@ -422,19 +449,22 @@ def main() -> None:
         print_session_type_summary(swim_data)
         print_weekly_summary(swim_data)
 
-        create_pace_graph(swim_data)
-        create_heart_rate_graph(swim_data)
-        create_weekly_distance_graph(swim_data)
+        create_pace_graph(swim_data, args.output)
+        create_heart_rate_graph(swim_data, args.output)
+        create_weekly_distance_graph(swim_data, args.output)
 
-        save_text_report(swim_data)
+        save_text_report(swim_data, args.output)
 
     except (
-        FileNotFoundError,
+        OSError,
         ValueError,
         pd.errors.ParserError,
     ) as error:
-        print(f"Error: {error}")
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
